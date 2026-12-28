@@ -6,81 +6,104 @@ Why this project is built the way it is, in the owner's own words. Each
 
 ## Money type
 
-Chosen: `amount` is `Float` / `DOUBLE PRECISION`.
 
-<!-- OWNER: which type you store and return amounts as, and why; what the
-README output would look like with the other option -->
+Chosen: `amount` is `Float` .
+
+Текущая сххема использует `Float`, я оставил `Float`
+`amount` ограничен двумя знаками после запятой, значения которые возвращает апи округляются до двух знаков после запятой,
+чтобы избежать проблем при вычислениях с плавающей точкой
+`DECIMAL/NUMERIC` дает точные вычисления для чисел с точкой, но потребует явных преобразований в Призме , сервисах и ответах GraphQL
 
 
 ## Primary keys and seed data
 
-Chosen: `SERIAL` ids.
+Chosen: `SERIAL` айдишники.
 
-<!-- OWNER: what happens on the first insert after the seed, and how you
-handled it -->
+В исходных данных были явно заданные айдишники. Я добавил миграцию , чтобы синхронизировать сиквенсы в  PostgreSQL, чтобы
+предотвратить  конфликты при добавлении новых записей после инициализации базы данных.
 
 
 ## Balance and available
 
-Chosen: _not decided yet_
+Chosen: расчитывать баланс и остаток из истории транзакций
+
+`balance` рассчитывается по каждому счету отдельно:
+
+- учитываются только транзакции со статусом `COMPLETED`
+- входящие транзакции увеличивают баланс
+- исходящие транзакции уменьшают баланс
+- `HELD` и `FAILED` транзакции не влияют на `balance`
+- `parentId` не меняет направление операции, связанная транзакция учитывается по собственному направлению
+
+`available` рассчитывается как:
 
 <!-- OWNER: which transactions count towards balance and towards available
 (statuses, holds, parent_id), with an example from the data -->
 
+- если hold еще не имеет завершенной дочерней транзакции, вся сумма считается зарезервированной
+- если часть hold завершена через дочернюю `COMPLETED` транзакцию, из резерва вычитается завершенная сумма
+- если дочерняя транзакция имеет статус `FAILED`, резерв полностью освобождается
+- входящие `HELD` транзакции не уменьшают доступный баланс
+
+Баланс не хранится отдельно, чтобы избежать рассинхронизации между балансом и историей транзакций.
 
 ## Monthly stats
 
-Chosen: _not decided yet_
+Chosen: вычислять месячную статистику по юзерам в разрезе валют, для этого был добавлена currency в кверю
 
-<!-- OWNER: how months are cut (time zone), what counts as income and
-expense (own-account transfers, refunds, chargebacks), and what you do about
-accounts in different currencies -->
+Переводы между собственными счетами пользователя учитываются отдельно по каждому направлению
 
+- исходящий перевод учитывается как `expense` в валюте исходного счета
+- входящий перевод учитывается как `income` в валюте целевого счета
+
+`parentId` не влияет на классификацию операции. Родительская транзакция учитывается согласно своему собственному направлению.
 
 ## Mutations and concurrency
 
-Chosen: _not decided yet_
+Chosen: транзакции PostgreSQL с блокировкой строк.
 
-<!-- OWNER: what stops two concurrent withdrawals or transfers from
-overdrawing an account when the app runs in two replicas -->
+Все операции, изменяющие баланс, выполняются внутри одной транзакции базы данных.
 
+При списании строка счета блокируется через `FOR UPDATE` до проверки доступного баланса и создания транзакции. 
+Это не позволяет двум одновременным списаниям увидеть один и тот же доступный баланс.
+
+При переводе блокируются оба счета до проверки баланса отправителя и создания транзакции.
+Счета всегда блокируются в порядке возрастания ID. Это предотвращает дедлоки,
+когда два перевода одновременно выполняются в противоположных направлениях между одними и теми же счетами.
 
 ## Nested data in GraphQL
 
-Chosen: _not decided yet_
+Chosen: загружать все данные, необходимые для `user` query, одним запросом.
 
-<!-- OWNER: how user -> accounts -> transactions / monthlyStats are loaded,
-and what queries hit the database for the README query (without
-transactions) -->
+Запрос `user` получает пользователя вместе со всеми его счетами и связанными транзакциями. 
+Для исходящих транзакций дополнительно загружаются дочерние транзакции, которые нужны для расчета доступного баланса и активных блокировок.
 
+Месячная статистика рассчитывается в коде приложения на основе уже загруженных транзакций и не требует отдельного запроса к БД.
 
 ## Database initialization
 
-Chosen: _not decided yet_
+Chosen: запускать `prisma migrate deploy` при старте контейнера приложения.
 
-<!-- OWNER: how and where migrations run, what happens when two replicas
-start at the same time, and how you would make them run exactly once -->
-
+В Docker композ миграции выполняются перед запуском приложения. Это позволяет поднять чистую базу данных обычной командой `docker compose up`  без необходимости запускать миграции вручную.
+Приложение запускается в двух экземплярах,  оба экземпляра могут одновременно попытаться выполнить миграции при старте.
+призма разруливает выполнение миграций на уровне базы данных, чтобы одна и та же миграция не применяется повторно.
 
 ## Dockerfile
 
-Chosen: _not decided yet_
+Chosen: собирать приложение внутри докер образа и запускать скомпилированную версию.
 
-<!-- OWNER: what ends up in the final image and why; its size and start
-time -->
-
+Dockerfile намеренно оставлен простым для тестового задания без Multi stage. Не вижу необходимости в multi stage для тестового
 
 ## Template conventions
 
-Chosen: _not decided yet_
+Chosen: сохранить существующую структуру проекта и следовать соглашениям, уже используемым в шаблоне.
 
-<!-- OWNER: which conventions from .claude/skills you kept, changed or
-removed, and why -->
-
+Существующая структура Prisma, NestJS, GraphQL и Docker была сохранена.
+конкаренси обеспечиваются транзакциями PostgreSQL и блокировками строк. Блокировки внутри
+процесса приложения не использовались, потому что приложение запускается в нескольких экземплярах.
 
 ## What I delegated
 
-Chosen: _not decided yet_
 
-<!-- OWNER: what you wrote or decided yourself, what you delegated to a
-tool, and how you checked the result -->
+Я использовал AI для ревью кода, парсинга исходных данных и составления модели данных,
+предложений по реализации и проверки отдельных технических решений.
